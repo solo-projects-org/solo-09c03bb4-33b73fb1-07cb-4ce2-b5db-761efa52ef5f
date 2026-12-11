@@ -26,6 +26,15 @@ M_BIG = 10_000
 M_SMALL = 1_000
 K = 4
 MEM_LIMIT_BYTES = 64 * 1024 * 1024
+# 定长均段：每 5 个片号下一个切点 → 每段恰 5 片 × 4 步 = 20 有效步。
+# 万片对应 2000 个切点（末切点 10000 落在片号上界之外，产生一个空尾段）；
+# 千片对应 200 个切点，段长同样为 5 片，用于 1k→10k 倍率对照。
+CUTS_BIG = [5 * i for i in range(1, 2001)]    # 5,10,...,10000（2000 个）
+CUTS_SMALL = [5 * i for i in range(1, 201)]   # 5,10,...,1000（200 个）
+CUT_PROBE_BIG = 5001    # 落在段 [5000,5005) 内部，增/删都会真实分裂/合并
+CUT_PROBE_SMALL = 501   # 落在段 [500,505) 内部
+LABEL_SID_BIG = 5000    # 恰为切点，且是段 [5000,5005) 的首片
+LABEL_SID_SMALL = 500
 
 
 def rss_bytes() -> int:
@@ -172,6 +181,46 @@ def profile_ops(eng: Engine, label_sid: int, probe_base: int,
     return ops
 
 
+def profile_cut_ops(eng: Engine, probe_cut: int, label_sid: int,
+                    repeats: int) -> dict:
+    """切点分区下的新增/删除切点、分段查片与校准计时。
+
+    增/删切点成对计时（探针切点用完即复原，切点规模不变）；
+    校准为 O(D) 闭式解（含回写），放在最后（它会移动初态，不影响其它计时）。
+    """
+    ops: dict[str, dict] = {}
+
+    add_samples = []
+    for _ in range(repeats):
+        t0 = time.perf_counter()
+        eng.add_cut(probe_cut)
+        add_samples.append((time.perf_counter() - t0) * 1000.0)
+        eng.remove_cut(probe_cut)
+    add_samples.sort()
+    ops["add_cut"] = {
+        "median_ms": add_samples[len(add_samples) // 2],
+        "min_ms": add_samples[0], "max_ms": add_samples[-1],
+    }
+
+    remove_samples = []
+    for _ in range(repeats):
+        eng.add_cut(probe_cut)
+        t0 = time.perf_counter()
+        eng.remove_cut(probe_cut)
+        remove_samples.append((time.perf_counter() - t0) * 1000.0)
+    remove_samples.sort()
+    ops["remove_cut"] = {
+        "median_ms": remove_samples[len(remove_samples) // 2],
+        "min_ms": remove_samples[0], "max_ms": remove_samples[-1],
+    }
+
+    ops["inspect_shard_with_cuts"] = _median_samples(
+        lambda: eng.inspect(label_sid), repeats=repeats)
+    ops["calibrate_cuts"] = _median_samples(
+        lambda: eng.calibrate_initial(0.5), repeats=max(11, repeats // 2))
+    return ops
+
+
 def run_benchmark() -> dict:
     rng = random.Random(909)
     fixed_steps = _make_steps(DIM, K, rng)
@@ -187,9 +236,36 @@ def run_benchmark() -> dict:
                            fixed_steps=fixed_steps, repeats=31)
     naive_ms = naive_full_chain_ms(eng_big)
 
+    # 万片 + 2000 切点（定长均段）：内存增量与切点相关操作计时。
+    t_cuts0 = time.perf_counter()
+    eng_big.set_cuts(list(CUTS_BIG))
+    cuts_build_seconds_big = time.perf_counter() - t_cuts0
+    rss_after_cuts = rss_bytes()
+    ops_cut_big = profile_cut_ops(eng_big, CUT_PROBE_BIG, LABEL_SID_BIG, repeats=31)
+    rss_after_cut_ops = rss_bytes()
+    cuts_delta_bytes = rss_after_cut_ops - rss_after_build
+    total_with_cuts_delta_bytes = rss_after_cut_ops - rss_before
+    memory_cuts = {
+        "cuts": len(CUTS_BIG),
+        "rss_after_build_bytes": rss_after_build,
+        "rss_after_cuts_bytes": rss_after_cuts,
+        "rss_after_cut_ops_bytes": rss_after_cut_ops,
+        "cuts_feature_delta_bytes": cuts_delta_bytes,
+        "total_scenario_delta_bytes": total_with_cuts_delta_bytes,
+        "limit_bytes": MEM_LIMIT_BYTES,
+        "within_64MiB": total_with_cuts_delta_bytes <= MEM_LIMIT_BYTES,
+        "cuts_feature_within_64MiB": cuts_delta_bytes <= MEM_LIMIT_BYTES,
+        "cuts_build_seconds": cuts_build_seconds_big,
+    }
+    ops_big.update(ops_cut_big)
+
     eng_small = build_engine(DIM, M_SMALL, K, seed=4242)
     ops_small = profile_ops(eng_small, label_sid=500, probe_base=900_000,
                             fixed_steps=fixed_steps, repeats=31)
+    eng_small.set_cuts(list(CUTS_SMALL))
+    ops_cut_small = profile_cut_ops(eng_small, CUT_PROBE_SMALL, LABEL_SID_SMALL,
+                                    repeats=31)
+    ops_small.update(ops_cut_small)
 
     ratio = {}
     for name in ops_big:
@@ -198,7 +274,8 @@ def run_benchmark() -> dict:
 
     return {
         "config": {"dim": DIM, "shards_big": M_BIG, "shards_small": M_SMALL,
-                   "steps_per_shard": K},
+                   "steps_per_shard": K, "cuts_big": len(CUTS_BIG),
+                   "cuts_small": len(CUTS_SMALL)},
         "build_seconds_big": build_seconds,
         "memory": {
             "rss_before_bytes": rss_before,
@@ -207,6 +284,7 @@ def run_benchmark() -> dict:
             "limit_bytes": MEM_LIMIT_BYTES,
             "within_64MiB": mem_delta <= MEM_LIMIT_BYTES,
         },
+        "memory_cuts": memory_cuts,
         "ops_big_ms": ops_big,
         "ops_small_ms": ops_small,
         "scaling_ratio_big_over_small": ratio,
@@ -217,7 +295,10 @@ def run_benchmark() -> dict:
 def main() -> int:
     report = run_benchmark()
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    return 0 if report["memory"]["within_64MiB"] else 2
+    mem_ok = report["memory"]["within_64MiB"]
+    cuts_ok = report["memory_cuts"]["within_64MiB"] and \
+        report["memory_cuts"]["cuts_feature_within_64MiB"]
+    return 0 if (mem_ok and cuts_ok) else 2
 
 
 if __name__ == "__main__":

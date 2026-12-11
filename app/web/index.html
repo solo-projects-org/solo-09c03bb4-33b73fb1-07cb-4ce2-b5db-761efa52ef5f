@@ -18,6 +18,7 @@
     <div class="top-actions">
       <span id="healthBadge" class="badge badge-muted">连接中…</span>
       <button class="btn btn-primary" id="btnDemo">① 一键载入题面边界样例</button>
+      <button class="btn btn-accent" id="btnDemoPacking">② 拼包切点样例（切3、4）</button>
       <button class="btn" id="btnSelfcheck">运行内置核验</button>
     </div>
   </header>
@@ -53,6 +54,35 @@
       </div>
 
       <div class="card">
+        <h2>初态校准（岭正则闭式解） <span class="hint">min_z J(z) + 0.5λ‖z−s₀‖²</span></h2>
+        <div class="form-row">
+          <label>正则系数 λ（有限 ≥ 0）
+            <input type="number" id="calLambda" value="0.5" min="0" step="0.1" />
+          </label>
+          <button class="btn btn-accent grow" id="btnCalibrate">求最优 z 并回写初态</button>
+        </div>
+        <p class="muted small">
+          按当前切点分段的均损 J 逐维闭式求解，λ=0 退化时取距现初态最近的解；
+          校准只改初态，切点与分片保留。无有效段或 λ 非法时拒收保态。
+        </p>
+        <div id="calResult" class="cal-result" hidden></div>
+      </div>
+
+      <div class="card">
+        <h2>拼包切点语义（新）</h2>
+        <ul class="criteria">
+          <li>切点按<b>整数片号</b>增删：切点 <code>c</code> 是新段起点，片号
+            <code>≥ c</code> 的片归入该段，直到下一切点；<b>首切点之前归首段</b>。</li>
+          <li>每段都从当前初态 <code>s₀</code> 重新起算，<b>反传不过切点</b>；
+            段内无有效步的空段跳过。</li>
+          <li>主区 / 查片 / 单步 GD 与校准均按
+            <b>各有效段段均损的均值</b> J = (1/K)Σ(Lₖ/nₖ) 计，
+            长样本段不再压过短样本段。</li>
+          <li>重置会话清空切点；“仅重置初态”与校准保留切点。</li>
+        </ul>
+      </div>
+
+      <div class="card">
         <h2>边界样例判据（题面）</h2>
         <ul class="criteria">
           <li>1 维 s₀=2；先交 <code>2号 (1,0.8,-1,2)</code>，再交
@@ -74,11 +104,15 @@
     <section class="col col-mid">
       <div class="kpi-grid">
         <div class="kpi">
-          <div class="kpi-label">有效步均损 L̄</div>
+          <div class="kpi-label">有效段均损 J（段均损的均值）</div>
           <div class="kpi-value" id="kpiLoss">—</div>
         </div>
         <div class="kpi">
-          <div class="kpi-label">有效步数 N</div>
+          <div class="kpi-label">有效段数 K</div>
+          <div class="kpi-value" id="kpiSeg">0</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">有效步数 N（全部分片）</div>
           <div class="kpi-value" id="kpiN">0</div>
         </div>
         <div class="kpi">
@@ -86,7 +120,7 @@
           <div class="kpi-value" id="kpiM">0</div>
         </div>
         <div class="kpi">
-          <div class="kpi-label">‖∂L̄/∂s₀‖₂</div>
+          <div class="kpi-label">‖∂J/∂s₀‖₂</div>
           <div class="kpi-value" id="kpiGradNorm">—</div>
         </div>
       </div>
@@ -98,13 +132,37 @@
           <div id="initialVec" class="chips"></div>
         </div>
         <div class="vec-block">
-          <div class="vec-title">∂L̄/∂s₀</div>
+          <div class="vec-title">∂J/∂s₀</div>
           <div id="grad0Vec" class="chips"></div>
         </div>
       </div>
 
       <div class="card">
-        <h2>分片管理 <span class="hint">按整数片号升序、片内顺序串联</span></h2>
+        <h2>拼包切点与分段 <span class="hint">按整数片号定位边界；空段跳过；J=有效段段均损的均值</span></h2>
+        <div class="form-row">
+          <label class="sid-label">切点片号 c（整数）
+            <input type="number" id="cutInput" value="3" step="1" />
+          </label>
+          <div class="btn-row wrap">
+            <button class="btn btn-accent" id="btnAddCut">＋ 加切点（c 为新段起点）</button>
+            <button class="btn btn-danger" id="btnRemoveCut">删切点 c</button>
+          </div>
+        </div>
+        <div class="cut-chips-block">
+          <div class="vec-title">当前切点（点击 × 删除；重置会话清空，改初态/校准保留）</div>
+          <div id="cutChips" class="chips cut-chips"></div>
+        </div>
+        <h3 class="list-title">分段与段损 <span class="hint">段损 = 段内有效步损失均值 Lₖ/nₖ；空段留空并跳过</span></h3>
+        <div class="table-wrap">
+          <table class="seg-table">
+            <thead><tr><th>有效段</th><th>片号区间 [lo, hi)</th><th>片数</th><th>有效步</th><th>段损 Lₖ/nₖ</th><th>段总损 Lₖ</th></tr></thead>
+            <tbody id="segTbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>分片管理 <span class="hint">按整数片号升序、片内顺序串联；切点只在片号边界分段</span></h2>
         <div class="form-row">
           <label class="sid-label">片号（整数）
             <input type="number" id="sidInput" value="1" step="1" />
@@ -131,7 +189,7 @@
         <h3 class="list-title">已交分片（点击行选片核验）</h3>
         <div class="table-wrap">
           <table class="shard-table">
-            <thead><tr><th>片号</th><th>原始行数</th><th>有效步</th><th>操作</th></tr></thead>
+            <thead><tr><th>片号</th><th>所属段</th><th>原始行数</th><th>有效步</th><th>操作</th></tr></thead>
             <tbody id="shardTbody"></tbody>
           </table>
         </div>
@@ -146,9 +204,10 @@
           在中间列表点击任意片号，查看该片每一步的状态与门控/输入梯度。
         </div>
         <div id="inspectBody" class="inspect-body" hidden>
+          <div class="seg-info-line" id="inspectSegLine"></div>
           <div class="boundary-line">
-            <div><span class="tag">入链状态 z</span><code id="incomingVec"></code></div>
-            <div><span class="tag">出链状态 w</span><code id="outgoingVec"></code></div>
+            <div><span class="tag">段内入链状态 z（=段初 s₀ 经段内前序片）</span><code id="incomingVec"></code></div>
+            <div><span class="tag">本片出链状态 w</span><code id="outgoingVec"></code></div>
           </div>
           <div class="table-wrap inspect-table-wrap">
             <table class="inspect-table">
@@ -167,9 +226,11 @@
       <div class="card notes-card">
         <h2>核验保证</h2>
         <ul class="criteria">
-          <li>切合暴力全链 / 乱序 / 增删全 0 片 / 改填充：偏差 ≤ 1e-9；删片复原 ≤ 1e-12（内置 300 组随机对拍实测 ~1e-14）。</li>
-          <li>定长（D=16，每片 4 步）万片下交/换/删/交换/更初态/查片中位延迟均为毫秒级，1k→10k 倍率 ≤ ~1.5；内存增量约 41 MiB ≤ 64 MiB。</li>
-          <li>完整核验：<code>docker compose run --rm verify</code> 或 <code>python scripts/verify.py</code>。</li>
+          <li>切点分段暴力对拍 250 组随机场景（空段/负切点/乱序切点/填充）：最大偏差 ~1e-14 ≤ 1e-9；增删切点复原 ≤ 1e-12。</li>
+          <li>拼包样例逐位核验：切 3、4 得 2 段、J=<b>1.37</b>、4号门控梯度 <b>-2</b>；λ=0.5 校准 z=<b>2.707904</b>、损 <b>1.062433</b>。</li>
+          <li>初态/目标加 Δ、有效输入加 (1−g)Δ（|Δ|≤1e8）的协调平移下，均损与初态梯度偏差 ≤ 1e-6（稳定递推回退）。</li>
+          <li>定长（D=16，每段 5 片×4 步）万片 + 2000 切点：加/删切点、分段查片、校准 1k→10k 倍率 ≤ ~2.7；全场景内存增量约 46 MiB ≤ 64 MiB。</li>
+          <li>完整核验：<code>docker compose run --rm verify</code> 或 <code>python scripts/verify.py</code>（11 项核心 + 规模/内存 + 21 项 HTTP 契约）。</li>
         </ul>
       </div>
     </section>

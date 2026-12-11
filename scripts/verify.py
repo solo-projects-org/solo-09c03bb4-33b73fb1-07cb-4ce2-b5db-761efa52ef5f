@@ -191,6 +191,84 @@ def run_http_contract(base: str, external: bool) -> bool:
                      f"shard2 g={r2['gate']}")
     http_call(base, "POST", "/api/shards/swap", {"a": 1, "b": 2})  # 换回
 
+    # ---- 拼包切点 + 初态校准（新一轮题面边界样例） ----
+    status, pack = http_call(base, "POST", "/api/demo/packing", {})
+    pstate = pack.get("state", {})
+    ploss = pstate.get("avg_loss")
+    pcuts = pstate.get("cuts")
+    pseg = pstate.get("segment_count")
+    g4 = ((pack.get("inspect_shard_4") or {}).get("rows") or [{}])[0] \
+        .get("gate_grad", [None])[0]
+    ok_all &= record(
+        "HTTP 拼包样例：切3/4 → 2有效段、损1.37、4号门控梯度-2",
+        status == 200 and pack.get("ok") and pcuts == [3, 4] and pseg == 2
+        and ploss is not None and abs(ploss - 1.37) <= 1e-12
+        and g4 is not None and abs(g4 + 2.0) <= 1e-12,
+        f"status={status} cuts={pcuts} segments={pseg} loss={ploss} g4={g4}",
+        packing_loss=ploss, packing_g4=g4, packing_segments=pseg,
+    )
+
+    status, cuts_view = http_call(base, "GET", "/api/cuts")
+    ok_all &= record("HTTP GET /api/cuts 返回切点与段损",
+                     status == 200 and cuts_view.get("ok")
+                     and cuts_view.get("cuts") == [3, 4]
+                     and cuts_view.get("segment_count") == 2
+                     and len(cuts_view.get("segments", [])) == 3,
+                     f"status={status} cuts={cuts_view.get('cuts')} "
+                     f"segments={cuts_view.get('segment_count')}")
+
+    status, dup_cut = http_call(base, "POST", "/api/cuts", {"sid": 3})
+    _, cuts_after_dup = http_call(base, "GET", "/api/cuts")
+    ok_all &= record("HTTP 重复切点拒收(409)且切点不变",
+                      status == 409 and dup_cut.get("ok") is False
+                      and cuts_after_dup.get("cuts") == [3, 4],
+                      f"status={status} error={dup_cut.get('error')}")
+
+    status, del_unknown_cut = http_call(base, "DELETE", "/api/cuts/99")
+    ok_all &= record("HTTP 删未知切点拒收(404)",
+                     status == 404 and del_unknown_cut.get("ok") is False,
+                     f"status={status} error={del_unknown_cut.get('error')}")
+
+    # 加切 2 把首段 {1,2} 拆成 {1}/{2} 两个有效段（K 2→3），再删除复原
+    status, add2 = http_call(base, "POST", "/api/cuts", {"sid": 2})
+    _, cv2 = http_call(base, "GET", "/api/cuts")
+    status_d2, del2 = http_call(base, "DELETE", "/api/cuts/2")
+    _, cv3 = http_call(base, "GET", "/api/cuts")
+    ok_all &= record(
+        "HTTP 增删切点2：有效段 2→3→2 且切点复原",
+        add2.get("ok") and cv2.get("segment_count") == 3
+        and status_d2 == 200 and del2.get("ok")
+        and cv3.get("segment_count") == 2 and cv3.get("cuts") == [3, 4],
+        f"add_status={status} K_after_add={cv2.get('segment_count')}；"
+        f"del_status={status_d2} K_after_del={cv3.get('segment_count')} "
+        f"cuts={cv3.get('cuts')}",
+    )
+
+    # 校准 λ=0.5：z*=2.707904、校准后均损 1.062433(≤1e-5)，且只改初态
+    status, cal = http_call(base, "POST", "/api/calibrate", {"lambda": 0.5})
+    zc = (cal.get("z_after") or [None])[0]
+    lc = cal.get("loss_after")
+    ok_all &= record(
+        "HTTP 初态校准 λ=0.5：z=2.707904、损1.062433(≤1e-5)",
+        status == 200 and cal.get("ok") and zc is not None
+        and abs(zc - 2.707904) <= 1e-6 and lc is not None
+        and abs(lc - 1.062433) <= 1e-5
+        and (cal.get("dashboard") or {}).get("cuts") == [3, 4],
+        f"status={status} z={zc} loss_after={lc}",
+        z_calibrated=zc, loss_after_cal=lc,
+    )
+
+    status, cal_bad = http_call(base, "POST", "/api/calibrate", {"lambda": -0.2})
+    _, st_after_bad = http_call(base, "GET", "/api/state")
+    ok_all &= record("HTTP 非法 λ 校准拒收(400)且初态/切点保持",
+                      status == 400 and cal_bad.get("ok") is False
+                      and abs((st_after_bad.get("initial") or [None])[0] - zc) <= 1e-12
+                      and st_after_bad.get("cuts") == [3, 4],
+                      f"status={status} error={cal_bad.get('error')}")
+
+    # 恢复题面原样例，保持外部模式结束会话状态与旧契约一致
+    http_call(base, "POST", "/api/demo/canonical", {})
+
     # 内置自检端点
     status, sc = http_call(base, "POST", "/api/selfcheck", {})
     checks = sc.get("checks", [])
@@ -246,6 +324,24 @@ def run_scale_checks() -> bool:
            f"{mem['rss_after_build_bytes']/1048576:.1f} MiB",
            mem_delta_mib=round(mem_mib, 2))
 
+    mc = report.get("memory_cuts") or {}
+    if mc:
+        cut_total_mib = mc["total_scenario_delta_bytes"] / 1024 / 1024
+        cut_feat_mib = mc["cuts_feature_delta_bytes"] / 1024 / 1024
+        ok_cut_mem = bool(mc.get("within_64MiB")) and \
+            bool(mc.get("cuts_feature_within_64MiB"))
+        record(
+            f"16维万片4步+{mc.get('cuts', 2000)}切点 内存增 ≤64MiB"
+            f"（全场景 {cut_total_mib:.2f} MiB，切点特性增量 {cut_feat_mib:.2f} MiB）",
+            ok_cut_mem,
+            f"rss {mc['rss_after_build_bytes']/1048576:.1f}→"
+            f"{mc['rss_after_cut_ops_bytes']/1048576:.1f} MiB；"
+            f"批量建切点 {mc['cuts_build_seconds']:.2f}s",
+            cuts_total_delta_mib=round(cut_total_mib, 2),
+            cuts_feature_delta_mib=round(cut_feat_mib, 2),
+        )
+        ok_mem = ok_mem and ok_cut_mem
+
     thresholds = {
         "inspect_shard": 25.0,
         "replace_shard": 25.0,
@@ -253,6 +349,11 @@ def run_scale_checks() -> bool:
         "delete_shard": 25.0,
         "swap_two_shards": 25.0,
         "update_initial_gd": 5.0,
+        # 拼包切点新操作（定长均段：1k/200切点 vs 10k/2000切点）
+        "add_cut": 25.0,
+        "remove_cut": 25.0,
+        "inspect_shard_with_cuts": 25.0,
+        "calibrate_cuts": 10.0,
     }
     ratio_limit = 4.0
     scale_ok = True
@@ -267,7 +368,7 @@ def run_scale_checks() -> bool:
                      f"ratio={ratio:.2f}")
     naive = report["naive_full_chain_scan_ms"]
     lines.append(f"朴素全链前向+反向对照: {naive:.1f}ms")
-    record("定长操作 1k→10k 片不线性变慢（中位延迟阈值内且倍率≤4）",
+    record("定长操作 1k→10k 片不线性变慢（中位延迟阈值内且倍率≤4，含切点增删/分段查片/校准）",
            scale_ok, "；".join(lines),
            naive_full_chain_ms=round(naive, 2))
     return ok_mem and scale_ok

@@ -19,10 +19,10 @@
     {
       "name": "随机一致性 300 组（含乱序/填充/边界门控0与1/负片号）",
       "ok": true,
-      "detail": "对暴力全链最大偏差 1.066e-14（阈值1e-9）；乱序-有序最大偏差 7.105e-15（阈值1e-12）",
+      "detail": "对暴力全链最大偏差 7.105e-15（阈值1e-9）；乱序-有序最大偏差 5.684e-14（阈值1e-12）",
       "metrics": {
-        "worst_diff": 1.0658141036401503e-14,
-        "worst_order_diff": 7.105427357601002e-15,
+        "worst_diff": 7.105427357601002e-15,
+        "worst_order_diff": 5.684341886080802e-14,
         "trials": 300
       }
     },
@@ -57,19 +57,73 @@
       "metrics": {}
     },
     {
-      "name": "内存增量 ≤64MiB（实测 40.81 MiB）",
+      "name": "拼包样例：切3/4得2段、损1.37、4号∂g=-2；λ=.5→z=2.707904、损1.062433",
       "ok": true,
-      "detail": "rss 11.4→52.2 MiB",
+      "detail": "J=1.370000000, g4=-2.000000000, z*=2.707903780, J(z*)=1.062432836",
       "metrics": {
-        "mem_delta_mib": 40.81
+        "avg_loss": 1.37,
+        "shard4_gate_grad": -2.0,
+        "z_calibrated": 2.7079037800687282,
+        "loss_after_cal": 1.0624328361734037
       }
     },
     {
-      "name": "定长操作 1k→10k 片不线性变慢（中位延迟阈值内且倍率≤4）",
+      "name": "切点分段随机一致性 250 组（空段/负切点/乱序切点/填充）",
       "ok": true,
-      "detail": "inspect_shard: 1k=1.463ms 10k=1.119ms ratio=0.77；replace_shard: 1k=1.373ms 10k=1.217ms ratio=0.89；submit_shard: 1k=0.568ms 10k=0.669ms ratio=1.18；delete_shard: 1k=0.474ms 10k=0.510ms ratio=1.08；swap_two_shards: 1k=1.584ms 10k=1.616ms ratio=1.02；update_initial_gd: 1k=0.048ms 10k=0.012ms ratio=0.24；朴素全链前向+反向对照: 624.1ms",
+      "detail": "对分段暴力参考最大偏差 1.421e-14（阈值 1e-9）",
       "metrics": {
-        "naive_full_chain_ms": 624.12
+        "worst_diff": 1.4210854715202004e-14,
+        "trials": 250
+      }
+    },
+    {
+      "name": "切点增删复原≤1e-12；改填充/增全填充片偏差≤1e-9",
+      "ok": true,
+      "detail": "填充扰动最大偏差 0.000e+00；切点/换片复原最大偏差 0.000e+00",
+      "metrics": {
+        "padding_diff": 0.0,
+        "restore_diff": 0.0
+      }
+    },
+    {
+      "name": "大Δ协调平移(≤1e8)均损/初态梯度稳定 ≤1e-6",
+      "ok": true,
+      "detail": "最大偏差 3.129e-09（阈值1e-6，稳定回退路径）",
+      "metrics": {
+        "worst_diff": 3.1292439750529866e-09
+      }
+    },
+    {
+      "name": "校准闭式解/退化最近解/非法与空校准拒收/重置切点语义",
+      "ok": true,
+      "detail": "λ=0→z=4.263736264；退化场景保持初态；全部拒收保态",
+      "metrics": {
+        "lambda0_z": 4.263736263736264
+      }
+    },
+    {
+      "name": "内存增量 ≤64MiB（实测 41.15 MiB）",
+      "ok": true,
+      "detail": "rss 11.7→52.9 MiB",
+      "metrics": {
+        "mem_delta_mib": 41.15
+      }
+    },
+    {
+      "name": "16维万片4步+2000切点 内存增 ≤64MiB（全场景 47.79 MiB，切点特性增量 6.63 MiB）",
+      "ok": true,
+      "detail": "rss 52.9→59.5 MiB；批量建切点 1.31s",
+      "metrics": {
+        "cuts_total_delta_mib": 47.79,
+        "cuts_feature_delta_mib": 6.63
+      }
+    },
+    {
+      "name": "定长操作 1k→10k 片不线性变慢（中位延迟阈值内且倍率≤4，含切点增删/分段查片/校准）",
+      "ok": true,
+      "detail": "inspect_shard: 1k=2.240ms 10k=1.301ms ratio=0.58；replace_shard: 1k=1.049ms 10k=1.089ms ratio=1.04；submit_shard: 1k=1.181ms 10k=0.764ms ratio=0.65；delete_shard: 1k=0.484ms 10k=0.727ms ratio=1.50；swap_two_shards: 1k=1.480ms 10k=1.855ms ratio=1.25；update_initial_gd: 1k=0.105ms 10k=0.039ms ratio=0.37；add_cut: 1k=1.030ms 10k=1.003ms ratio=0.97；remove_cut: 1k=0.437ms 10k=0.589ms ratio=1.35；inspect_shard_with_cuts: 1k=0.942ms 10k=1.409ms ratio=1.50；calibrate_cuts: 1k=0.096ms 10k=0.075ms ratio=0.78；朴素全链前向+反向对照: 652.9ms",
+      "metrics": {
+        "naive_full_chain_ms": 652.9
       }
     },
     {
@@ -81,7 +135,7 @@
     {
       "name": "GET / 返回核验台页面",
       "ok": true,
-      "detail": "bytes=6970",
+      "detail": "bytes=9662",
       "metrics": {}
     },
     {
@@ -105,13 +159,13 @@
     {
       "name": "HTTP config 重置为空会话",
       "ok": true,
-      "detail": "status=200 state={'dim': 1, 'initial': [0.0], 'initial_grad': None, 'avg_loss': None, 'valid_steps': 0, 'shard_count': 0, 'shards': []}",
+      "detail": "status=200 state={'dim': 1, 'initial': [0.0], 'initial_grad': None, 'avg_loss': None, 'valid_steps': 0, 'shard_count': 0, 'cuts': [], 'segment_count': 0, 'shards': [], 'segments': [{'index': 0, 'valid_index': None, 'lo': None, 'hi': None, 'shard_count': 0, 'valid_steps': 0, 'mean_loss': None, 'total_loss': None, 'valid': False}]}",
       "metrics": {}
     },
     {
       "name": "HTTP 空步更新拒收(409)且初态保持0",
       "ok": true,
-      "detail": "gd_status=409 error=当前无有效步，空步更新拒收，初态保持",
+      "detail": "gd_status=409 error=当前无有效段/有效步，空步更新拒收，初态保持",
       "metrics": {}
     },
     {
@@ -157,9 +211,58 @@
       "metrics": {}
     },
     {
+      "name": "HTTP 拼包样例：切3/4 → 2有效段、损1.37、4号门控梯度-2",
+      "ok": true,
+      "detail": "status=200 cuts=[3, 4] segments=2 loss=1.37 g4=-2.0",
+      "metrics": {
+        "packing_loss": 1.37,
+        "packing_g4": -2.0,
+        "packing_segments": 2
+      }
+    },
+    {
+      "name": "HTTP GET /api/cuts 返回切点与段损",
+      "ok": true,
+      "detail": "status=200 cuts=[3, 4] segments=2",
+      "metrics": {}
+    },
+    {
+      "name": "HTTP 重复切点拒收(409)且切点不变",
+      "ok": true,
+      "detail": "status=409 error=切点 3 已存在（重号拒收），切点保持 [3, 4]，现态不变",
+      "metrics": {}
+    },
+    {
+      "name": "HTTP 删未知切点拒收(404)",
+      "ok": true,
+      "detail": "status=404 error=未知切点 99，删除拒收且现态保持（当前切点 [3, 4]）",
+      "metrics": {}
+    },
+    {
+      "name": "HTTP 增删切点2：有效段 2→3→2 且切点复原",
+      "ok": true,
+      "detail": "add_status=200 K_after_add=3；del_status=200 K_after_del=2 cuts=[3, 4]",
+      "metrics": {}
+    },
+    {
+      "name": "HTTP 初态校准 λ=0.5：z=2.707904、损1.062433(≤1e-5)",
+      "ok": true,
+      "detail": "status=200 z=2.7079037800687282 loss_after=1.0624328361734037",
+      "metrics": {
+        "z_calibrated": 2.7079037800687282,
+        "loss_after_cal": 1.0624328361734037
+      }
+    },
+    {
+      "name": "HTTP 非法 λ 校准拒收(400)且初态/切点保持",
+      "ok": true,
+      "detail": "status=400 error=校准系数 λ 必须是有限数值且 λ ≥ 0",
+      "metrics": {}
+    },
+    {
       "name": "HTTP /api/selfcheck 全部核心检查通过",
       "ok": true,
-      "detail": "checks=6 failed=[]",
+      "detail": "checks=11 failed=[]",
       "metrics": {}
     }
   ]

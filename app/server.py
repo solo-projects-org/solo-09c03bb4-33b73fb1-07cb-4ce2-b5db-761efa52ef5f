@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .engine import Engine, RejectError, load_canonical
+from .engine import Engine, RejectError, load_canonical, load_packing_demo
 from .selftest import run_core_checks
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -229,6 +229,110 @@ class BenchHandler(BaseHTTPRequestHandler):
                 "inspect_shard_1": eng.inspect(1),
                 "inspect_shard_2": eng.inspect(2),
             })
+            return
+
+        # POST /api/demo/packing  —— 拼包切点边界样例（切3、4；4号(1,.5,0,3)）
+        if method == "POST" and parts == ["api", "demo", "packing"]:
+            body = self.read_json()
+            do_cal = bool(body.get("calibrate", False))
+            view = load_packing_demo(eng, calibrate=do_cal)
+            self.send_json({
+                "ok": True,
+                "message": "已载入拼包切点样例：原样例 + 4号片(1,0.5,0,3)，切点 [3,4]",
+                "state": view,
+                "inspect_shard_1": eng.inspect(1),
+                "inspect_shard_2": eng.inspect(2),
+                "inspect_shard_4": eng.inspect(4),
+            })
+            return
+
+        # GET /api/cuts  —— 切点列表 + 分段视图（有效段数与段损）
+        if method == "GET" and parts == ["api", "cuts"]:
+            self.send_json({"ok": True, **eng.cut_view()})
+            return
+
+        # POST /api/cuts  —— 单个切点新增 {sid|cut|c}，或批量设置 {cuts:[...]}
+        if method == "POST" and parts == ["api", "cuts"]:
+            body = self.read_json()
+            if "cuts" in body:
+                dash = eng.set_cuts(body["cuts"])
+                self.send_json({"ok": True, "action": "set_cuts",
+                                "dashboard": dash, "cuts": eng.cuts,
+                                "segment_count": eng._valid_seg_count})
+                return
+            raw_cut = body.get("sid", body.get("cut", body.get("c",
+                                  body.get("cut_sid", body.get("id")))))
+            if raw_cut is None:
+                raise RejectError("cuts 请求需要 {sid: 整数片号} 或 {cuts:[...]}")
+            dash = eng.add_cut(raw_cut)
+            self.send_json({"ok": True, "action": "add_cut", "sid": raw_cut,
+                            "dashboard": dash, "cuts": eng.cuts,
+                            "segment_count": eng._valid_seg_count})
+            return
+
+        # POST /api/cuts/add | /remove  —— 以 JSON body {sid} 传切点的别名
+        if method == "POST" and len(parts) == 3 and parts[1] == "cuts" \
+                and parts[2] in ("add", "remove", "set"):
+            body = self.read_json()
+            if parts[2] == "set":
+                dash = eng.set_cuts(body.get("cuts", body.get("cut_points", [])))
+                action = "set_cuts"
+            else:
+                raw_cut = body.get("sid", body.get("cut", body.get("c",
+                                      body.get("cut_sid", body.get("id")))))
+                if raw_cut is None:
+                    raise RejectError("切点操作需要 {sid: 整数片号}")
+                if parts[2] == "add":
+                    dash = eng.add_cut(raw_cut)
+                    action = "add_cut"
+                else:
+                    dash = eng.remove_cut(raw_cut)
+                    action = "remove_cut"
+            self.send_json({"ok": True, "action": action,
+                            "dashboard": dash, "cuts": eng.cuts,
+                            "segment_count": eng._valid_seg_count})
+            return
+
+        # POST /api/cuts/<sid>/add | /remove  —— 显式动作别名
+        if method == "POST" and len(parts) == 4 and parts[1] == "cuts" \
+                and parts[3] in ("add", "remove"):
+            cid = self.sid(parts[2])
+            if parts[3] == "add":
+                dash = eng.add_cut(cid)
+                action = "add_cut"
+            else:
+                dash = eng.remove_cut(cid)
+                action = "remove_cut"
+            self.send_json({"ok": True, "action": action, "sid": cid,
+                            "dashboard": dash, "cuts": eng.cuts,
+                            "segment_count": eng._valid_seg_count})
+            return
+
+        # DELETE /api/cuts/<sid>  —— 删除切点；未知切点 404 拒收保态
+        if method == "DELETE" and len(parts) == 3 and parts[1] == "cuts":
+            cid = self.sid(parts[2])
+            dash = eng.remove_cut(cid)
+            self.send_json({"ok": True, "action": "remove_cut", "sid": cid,
+                            "dashboard": dash, "cuts": eng.cuts,
+                            "segment_count": eng._valid_seg_count})
+            return
+
+        # POST/PUT /api/calibrate（别名 /api/calibration、/api/initial/calibrate）
+        #   {lambda|lam|λ|reg: 0.5}：闭式求岭正则最优 z 并回写初态
+        if method in ("POST", "PUT") and (
+                parts == ["api", "calibrate"]
+                or parts == ["api", "calibration"]
+                or parts == ["api", "initial", "calibrate"]):
+            body = self.read_json()
+            lam = None
+            for key in ("lambda", "lam", "λ", "reg", "regularization", "weight"):
+                if key in body:
+                    lam = body[key]
+                    break
+            if lam is None:
+                lam = 0.0
+            result = eng.calibrate_initial(lam)
+            self.send_json({"ok": True, **result})
             return
 
         # POST /api/selfcheck  —— 运行内置核心核验（独立引擎，不影响会话）

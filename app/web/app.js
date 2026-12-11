@@ -91,7 +91,7 @@ async function withBusy(fn) {
 
 function renderDashboard(data) {
   // 合并而非替换：GD/初态等热路径响应只含 O(D) 仪表盘字段，
-  // 需保留此前 GET /api/state 拿到的 shards 列表。
+  // 需保留此前 GET /api/state 拿到的 shards/segments 列表。
   state.data = { ...(state.data || {}), ...data };
   data = state.data;
   const lossEl = $("kpiLoss");
@@ -102,6 +102,7 @@ function renderDashboard(data) {
     lossEl.textContent = fmt(data.avg_loss, 6);
     lossEl.classList.remove("is-empty");
   }
+  $("kpiSeg").textContent = String(data.segment_count ?? 0);
   $("kpiN").textContent = String(data.valid_steps ?? 0);
   $("kpiM").textContent = String(data.shard_count ?? 0);
   const gn = norm2(data.initial_grad);
@@ -110,10 +111,79 @@ function renderDashboard(data) {
   renderChips($("initialVec"), data.initial, "");
   renderChips($("grad0Vec"), data.initial_grad, "grad");
 
+  renderCuts(data.cuts || []);
+  renderSegments(data.segments || []);
+
   if (document.activeElement !== $("dimInput")) $("dimInput").value = data.dim;
   if (document.activeElement !== $("initialInput")) {
     $("initialInput").value = (data.initial || []).map((v) => fmt(v, 9)).join(", ");
   }
+}
+
+function rangeLabel(lo, hi) {
+  const l = lo === null || lo === undefined ? "−∞" : String(lo);
+  const h = hi === null || hi === undefined ? "+∞" : String(hi);
+  return `[${l}, ${h})`;
+}
+
+function segmentIndexOfSid(sid) {
+  const segs = (state.data && state.data.segments) || [];
+  for (const s of segs) {
+    const lo = s.lo === null || s.lo === undefined ? -Infinity : s.lo;
+    const hi = s.hi === null || s.hi === undefined ? Infinity : s.hi;
+    if (sid >= lo && sid < hi) return s.valid_index;
+  }
+  return null;
+}
+
+function renderCuts(cuts) {
+  const box = $("cutChips");
+  box.innerHTML = "";
+  if (!cuts || cuts.length === 0) {
+    const c = document.createElement("span");
+    c.className = "chip empty";
+    c.textContent = "（无切点：全部片归首段，等价原单链接口）";
+    box.appendChild(c);
+    return;
+  }
+  cuts.forEach((c) => {
+    const chip = document.createElement("span");
+    chip.className = "chip cut-chip";
+    chip.innerHTML = `<b>切 ${c}</b><button class="chip-x" title="删除切点 ${c}" aria-label="删除切点 ${c}">×</button>`;
+    chip.querySelector(".chip-x").addEventListener("click", () => withBusy(() => removeCut(c)));
+    box.appendChild(chip);
+  });
+}
+
+function renderSegments(segments) {
+  const tbody = $("segTbody");
+  tbody.innerHTML = "";
+  if (!segments || segments.length === 0) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td colspan="6" class="muted small" style="text-align:center;padding:14px">
+      暂无分段（无有效步时空时留空）</td>`;
+    tbody.appendChild(tr);
+    return;
+  }
+  segments.forEach((s) => {
+    const tr = document.createElement("tr");
+    if (!s.valid) tr.className = "seg-empty";
+    const idx = s.valid_index === null || s.valid_index === undefined
+      ? '<span class="tag-pad">空段·跳过</span>'
+      : `<b>第 ${s.valid_index} 有效段</b>`;
+    const loss = s.mean_loss === null || s.mean_loss === undefined
+      ? '<span class="muted">—</span>' : fmt(s.mean_loss, 6);
+    const total = s.total_loss === null || s.total_loss === undefined
+      ? '<span class="muted">—</span>' : fmt(s.total_loss, 6);
+    tr.innerHTML = `
+      <td class="num">${idx}</td>
+      <td class="num">${rangeLabel(s.lo, s.hi)}</td>
+      <td class="num">${s.shard_count}</td>
+      <td class="num">${s.valid_steps}</td>
+      <td class="num seg-loss">${loss}</td>
+      <td class="num">${total}</td>`;
+    tbody.appendChild(tr);
+  });
 }
 
 function renderChips(container, vec, cls) {
@@ -140,7 +210,7 @@ function renderShardList() {
   const shards = (state.data && state.data.shards) || [];
   if (shards.length === 0) {
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td colspan="4" class="muted small" style="text-align:center;padding:18px">
+    tr.innerHTML = `<td colspan="5" class="muted small" style="text-align:center;padding:18px">
       暂无分片 —— 可用上方编辑器交片，或一键载入题面边界样例</td>`;
     tbody.appendChild(tr);
     return;
@@ -149,8 +219,13 @@ function renderShardList() {
     const tr = document.createElement("tr");
     if (state.selectedSid === s.sid) tr.classList.add("selected");
     tr.dataset.sid = s.sid;
+    const segIdx = segmentIndexOfSid(s.sid);
+    const segBadge = segIdx === null
+      ? '<span class="tag-pad">空段</span>'
+      : `<span class="tag-seg">段${segIdx}</span>`;
     tr.innerHTML = `
       <td class="num"><b>${s.sid}</b></td>
+      <td class="num">${segBadge}</td>
       <td class="num">${s.steps}</td>
       <td class="num">${s.valid_steps}${s.valid_steps < s.steps ? ` <span class="tag-pad">含填充</span>` : ""}</td>
       <td><button class="link-btn" data-action="inspect">查片</button>
@@ -175,8 +250,19 @@ function vecCells(arr, digits = 5) {
 function renderInspection(ins) {
   $("inspectEmpty").hidden = true;
   $("inspectBody").hidden = false;
+  const segTxt = ins.valid_segment_index === null || ins.valid_segment_index === undefined
+    ? "本片所在区间无有效步"
+    : `第 ${ins.valid_segment_index} / ${ins.segment_count} 有效段`;
   $("inspectTitle").textContent =
     `#${ins.sid}（原始 ${ins.total_steps} 行 / 有效 ${ins.valid_steps} 步，全局 N=${ins.global_valid_steps}）`;
+  const segLine = $("inspectSegLine");
+  if (segLine) {
+    const denom = ins.segment_denominator === null || ins.segment_denominator === undefined
+      ? "—" : ins.segment_denominator;
+    segLine.innerHTML = `<span class="tag-seg">${segTxt}</span>` +
+      `<span class="seg-meta">区间 ${rangeLabel(ins.cut_lo, ins.cut_hi)} · ` +
+      `段内有效步 nₖ=${ins.segment_valid_steps} · 梯度分母 K·nₖ=${denom} · 反传不过切点</span>`;
+  }
   $("incomingVec").textContent = `z = [${fmtVec(ins.incoming, 9)}]`;
   $("outgoingVec").textContent = ins.outgoing === null
     ? "该片无有效步（全填充）"
@@ -325,6 +411,59 @@ async function loadCanonical() {
     data.inspect_shard_1.rows[0].gate_grad[0], 9)}`, "ok");
 }
 
+async function loadPackingDemo() {
+  const data = await api("POST", "/api/demo/packing", {});
+  renderDashboard(data.state);
+  renderShardList();
+  state.selectedSid = 4;
+  renderInspection(data.inspect_shard_4);
+  // 编辑器载入 4 号片的唯一步骤
+  $("stepRows").innerHTML = "";
+  addStepRow({ flag: 1, g: [0.5], x: [0], y: [3] });
+  $("sidInput").value = 4;
+  $("cutInput").value = 3;
+  $("calLambda").value = 0.5;
+  $("calResult").hidden = true;
+  logLine("已载入拼包切点样例：原样例 + 4号 (1,0.5,0,3)，切点 [3,4]", "ok");
+  logLine(`2 个有效段（[3,4) 空段跳过）；J=${fmt(data.state.avg_loss, 9)}（题面 1.37）；` +
+    `4号门控梯度=${fmt(data.inspect_shard_4.rows[0].gate_grad[0], 9)}（题面 -2）`, "ok");
+}
+
+async function addCut() {
+  const c = Number($("cutInput").value);
+  if (!Number.isInteger(c)) throw new Error("切点片号必须是整数");
+  const data = await api("POST", "/api/cuts", { sid: c });
+  logLine(`加切点 ${c} 成功：当前切点 [${data.cuts.join(", ")}]，有效段 K=${data.segment_count}`, "ok");
+  await refreshState();
+}
+
+async function removeCut(c) {
+  const cid = Number.isInteger(c) ? c : Number($("cutInput").value);
+  if (!Number.isInteger(cid)) throw new Error("切点片号必须是整数");
+  const data = await api("DELETE", `/api/cuts/${encodeURIComponent(cid)}`);
+  logLine(`删切点 ${cid} 成功：当前切点 [${data.cuts.join(", ")}]，有效段 K=${data.segment_count}`, "ok");
+  await refreshState();
+}
+
+async function calibrate() {
+  const lam = Number($("calLambda").value);
+  if (!Number.isFinite(lam) || lam < 0) throw new Error("λ 必须是有限数且 λ ≥ 0");
+  const data = await api("POST", "/api/calibrate", { lambda: lam });
+  const zs = data.z_after || [];
+  const moved = zs.reduce((s, v, i) => s + (v - (data.z_before || [])[i]) ** 2, 0);
+  $("calResult").hidden = false;
+  $("calResult").innerHTML =
+    `λ=${fmt(lam, 6)}：最优 z = [${fmtVec(zs, 9)}]（‖z−s₀‖₂=${fmt(Math.sqrt(moved), 6)}）；` +
+    `校准前 J=${fmt(data.loss_before, 9)} → 回写后 J=${fmt(data.loss_after, 9)}` +
+    `（目标值 J+0.5λ‖z−s₀‖²=${fmt(data.objective_after, 9)}）。初态已回写，切点保留。`;
+  logLine(`初态校准 λ=${lam} 完成：z=[${fmtVec(zs, 9)}]，校准后均损=${fmt(data.loss_after, 9)}`, "ok");
+  await refreshState();
+  if (state.selectedSid !== null) {
+    const ins = await api("GET", `/api/shards/${encodeURIComponent(state.selectedSid)}`);
+    renderInspection(ins.inspection);
+  }
+}
+
 async function submitShard() {
   const sid = Number($("sidInput").value);
   if (!Number.isInteger(sid)) throw new Error("片号必须是整数");
@@ -369,22 +508,18 @@ async function resetConfig() {
 async function resetInitialOnly() {
   const dim = state.data ? state.data.dim : Number($("dimInput").value);
   const initial = parseVecText($("initialInput").value, dim, "初态");
-  const data = await api("POST", "/api/initial", { initial });
-  renderDashboard(data.dashboard);
-  logLine(`初态已重置为 [${fmtVec(initial, 6)}]（分片保留）`, "ok");
+  await api("POST", "/api/initial", { initial });
+  logLine(`初态已重置为 [${fmtVec(initial, 6)}]（分片与切点保留）`, "ok");
+  await refreshState();
 }
 
 async function gdStep() {
   const lr = Number($("lrInput").value);
   if (!Number.isFinite(lr) || lr <= 0) throw new Error("步长必须是有限正数");
   const data = await api("POST", "/api/gd", { lr });
-  renderDashboard(data.dashboard);
   logLine(`单步 GD(lr=${lr}) 完成：s₀=[${fmtVec(data.dashboard.initial, 9)}]，` +
-    `均损=${data.dashboard.avg_loss === null ? "空" : fmt(data.dashboard.avg_loss, 9)}`, "ok");
-  if (state.selectedSid !== null) {
-    const ins = await api("GET", `/api/shards/${state.selectedSid}`);
-    renderInspection(ins.inspection);
-  }
+    `段均指标 J=${data.dashboard.avg_loss === null ? "空" : fmt(data.dashboard.avg_loss, 9)}`, "ok");
+  await refreshState();
 }
 
 async function runSelfcheck() {
@@ -435,6 +570,7 @@ async function checkHealth() {
 
 function bindEvents() {
   $("btnDemo").addEventListener("click", () => withBusy(loadCanonical));
+  $("btnDemoPacking").addEventListener("click", () => withBusy(loadPackingDemo));
   $("btnSelfcheck").addEventListener("click", runSelfcheck);
   $("btnCloseModal").addEventListener("click", () => { $("selfcheckModal").hidden = true; });
   $("selfcheckModal").addEventListener("click", (e) => {
@@ -443,6 +579,15 @@ function bindEvents() {
   $("btnConfig").addEventListener("click", () => withBusy(resetConfig));
   $("btnInitialOnly").addEventListener("click", () => withBusy(resetInitialOnly));
   $("btnGd").addEventListener("click", () => withBusy(gdStep));
+  $("btnCalibrate").addEventListener("click", () => withBusy(calibrate));
+  $("btnAddCut").addEventListener("click", () => withBusy(addCut));
+  $("btnRemoveCut").addEventListener("click", () => withBusy(() => removeCut()));
+  $("cutInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") withBusy(addCut);
+  });
+  $("calLambda").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") withBusy(calibrate);
+  });
   $("btnSubmit").addEventListener("click", () => withBusy(submitShard));
   $("btnReplace").addEventListener("click", () => withBusy(replaceShard));
   $("btnDelete").addEventListener("click", () => withBusy(() => deleteShard(Number($("sidInput").value))));
